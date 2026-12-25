@@ -109,8 +109,33 @@ Copy `.env.example` to `.env` to change them.
 | `AUTO_SEED` | `true` | Load demo transfers into an empty ledger. Set to `false` for a blank start. |
 | `DEMO_MODE` | `true` | `true`: the server signs for the demo accounts. `false`: the server only reads, and every write must be signed in MetaMask. |
 | `FAUCET_AMOUNT` | `500` | VKC sent by the faucet |
+| `PUBLIC_MODE` | `false` | `true` when hosting online. See Deploy online. Turns demo mode off and opens `/rpc`. |
 
 If you prefer to see the chain in its own terminal, run `npm run chain` first and `npm start` in a second one. The server detects the running chain and uses it. The contract compiles with the bundled `solc` package, so no compiler download is needed.
+
+## Deploy online
+
+The project can run on the internet as a public showcase, for example on [Render](https://render.com) (the free plan is enough). This is a different setup from running it on your own computer, and it is deliberately stricter.
+
+**What changes in public mode (`PUBLIC_MODE=true`):**
+
+- The server never signs for the demo accounts, because their keys are public. The dashboard is read-only until a visitor connects MetaMask and signs for themselves.
+- The Hardhat node stays private inside the container. Visitors' wallets reach it through `POST /rpc`, a filter that allows reading the chain and sending transactions already signed in the wallet, and refuses everything else (`eth_sendTransaction`, `eth_sign`, every `hardhat_*` and `evm_*` method).
+- The faucet is limited to three requests per hour for each connection.
+- `GET /healthz` answers at once, so the host can tell the service is alive while demo data loads.
+
+**Steps on Render:**
+
+1. Sign in to Render with your GitHub account and choose **New, Blueprint**.
+2. Select the `vukang-payments` repository. Render reads `render.yaml` and builds the `Dockerfile`.
+3. Wait for the first deploy. Open the address Render gives you, for example `https://vukang-payments.onrender.com`. The first load takes up to a minute while demo data is loaded.
+4. Select **Connect wallet**. MetaMask adds the network "Vukang Test Chain", using the site's own `/rpc` address.
+
+**What to expect:**
+
+- The chain lives in memory. Every restart, including the wake-up after the free plan sleeps, starts a fresh chain with fresh demo data. In MetaMask use Settings, Advanced, **Clear activity tab data** after a restart.
+- It is a teaching chain with chain ID 31337 and no monetary value. Do not put real funds or personal data in it.
+- To try the container on your computer: `docker build -t vukang-payments .` then `docker run -p 10000:10000 vukang-payments`, and open <http://127.0.0.1:10000>.
 
 ## API
 
@@ -127,6 +152,8 @@ If you prefer to see the chain in its own terminal, run `npm run chain` first an
 | `GET /api/verify?q=` | Verify by ID, transaction hash or record hash |
 | `POST /api/records/:id/tamper-check` | What-if hash recalculation. Changes nothing. |
 | `GET /api/report` and `/api/report.csv` | Summary and export. Optional `from` and `to` dates. |
+| `POST /rpc` | Public mode only. Filtered JSON-RPC for wallets |
+| `GET /healthz` | Liveness check |
 | `POST /api/transfer`, `/api/mint`, `/api/records/:id/flag`, `/api/accounts/:index/freeze` | Demo-mode writes. Refused when `DEMO_MODE=false`. |
 
 ## How it was tested

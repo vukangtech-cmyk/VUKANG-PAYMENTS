@@ -4,21 +4,29 @@ const express = require("express");
 const { ethers } = require("ethers");
 const chain = require("./chain");
 const { buildReport, toCsv } = require("./report");
+const publicMode = require("./publicmode");
 
 const PORT = Number(process.env.PORT || 3000);
 // Demo mode lets the server sign for the built-in demo accounts, so the dashboard works
 // without a wallet. Set DEMO_MODE=false and the server only reads: every write must be
 // signed in the user's own wallet.
-const DEMO_MODE = process.env.DEMO_MODE !== "false";
+// PUBLIC_MODE is for hosting on the internet: the server listens on all interfaces, never signs
+// for the demo accounts, and puts a filter (/rpc) in front of the chain for wallets.
+const PUBLIC_MODE = process.env.PUBLIC_MODE === "true";
+const DEMO_MODE = !PUBLIC_MODE && process.env.DEMO_MODE !== "false";
 const FAUCET_AMOUNT = BigInt(process.env.FAUCET_AMOUNT || "500");
 const FAUCET_MIN_BALANCE = 100n;
 const FAUCET_COOLDOWN_MS = 30_000;
 const RPC_PUBLIC_URL = process.env.RPC_PUBLIC_URL || "http://127.0.0.1:8545";
-// Local only on purpose: the API signs with disposable development accounts.
-const HOST = "127.0.0.1";
+// Local only unless PUBLIC_MODE is on: in demo mode the API signs with disposable development accounts.
+const HOST = PUBLIC_MODE ? (process.env.HOST || "0.0.0.0") : "127.0.0.1";
 
 const app = express();
 app.disable("x-powered-by");
+if (PUBLIC_MODE) app.set("trust proxy", 1); // the host's load balancer sets the real client address
+
+// Answers at once, before the chain has finished loading demo data, so a host can tell the process is alive.
+app.get("/healthz", (_req, res) => res.type("text").send("ok"));
 app.use(express.json({ limit: "10kb" }));
 
 app.use((_req, res, next) => {
@@ -27,6 +35,8 @@ app.use((_req, res, next) => {
   res.setHeader("Referrer-Policy", "no-referrer");
   next();
 });
+
+if (PUBLIC_MODE) app.post("/rpc", publicMode.rpcProxy(process.env.RPC_URL || "http://127.0.0.1:8545"));
 
 app.use(express.static(path.join(__dirname, "..", "public")));
 app.use("/fonts", express.static(path.join(__dirname, "..", "node_modules", "@fontsource")));
@@ -77,13 +87,18 @@ function parseAccountIndex(value, name) {
 
 // ------------------------------------------------------- wallet support
 
-app.get("/api/config", wrap(async (_req, res) => {
+function publicRpcUrl(req) {
+  if (!PUBLIC_MODE) return RPC_PUBLIC_URL;
+  return `${req.protocol}://${req.get("host")}/rpc`;
+}
+
+app.get("/api/config", wrap(async (req, res) => {
   const network = await chain.provider.getNetwork();
   res.json({
     chainId: Number(network.chainId),
     chainIdHex: "0x" + network.chainId.toString(16),
-    networkName: "Vukang Local (Hardhat)",
-    rpcUrl: RPC_PUBLIC_URL,
+    networkName: PUBLIC_MODE ? "Vukang Test Chain" : "Vukang Local (Hardhat)",
+    rpcUrl: publicRpcUrl(req),
     contract: await chain.contract.getAddress(),
     abi: chain.abi,
     asset: { symbol: await chain.contract.symbol(), decimals: Number(await chain.contract.decimals()) },
@@ -112,7 +127,9 @@ app.get("/api/wallet/:address", wrap(async (req, res) => {
 // Demo faucet: gives a connected wallet a little VKC and test ETH for gas. The chain check in
 // chain.js guarantees this only ever runs on the local development chain.
 const lastFaucet = new Map();
+const faucetPerIp = publicMode.limiter({ windowMs: 60 * 60 * 1000, max: 3 });
 app.post("/api/faucet", wrap(async (req, res) => {
+  if (PUBLIC_MODE && !faucetPerIp(req.ip)) throw fail(429, "Faucet limit reached for this connection. Try again in an hour.");
   const raw = req.body?.address;
   if (typeof raw !== "string" || !ethers.isAddress(raw)) throw fail(400, "Send a valid wallet address.");
   const address = ethers.getAddress(raw);
